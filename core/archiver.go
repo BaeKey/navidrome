@@ -48,10 +48,12 @@ type archiver struct {
 }
 
 func (a *archiver) ZipAlbum(ctx context.Context, id string, format string, bitrate int, out io.Writer) error {
+	format, bitrate = stream.ApplyAudioOutput(format, bitrate)
 	return a.zipAlbums(ctx, id, format, bitrate, out, sqlb.Eq{"album_id": id}, model.ArtworkID{})
 }
 
 func (a *archiver) ZipArtist(ctx context.Context, id string, format string, bitrate int, out io.Writer) error {
+	format, bitrate = stream.ApplyAudioOutput(format, bitrate)
 	// Match by album-artist participation, not the deprecated album_artist_id
 	// column (first album artist only), so co-album-artists are included too.
 	filter := sqlb.And{
@@ -183,14 +185,16 @@ func (a *archiver) ZipShare(ctx context.Context, s *model.Share, out io.Writer) 
 	if !s.Downloadable {
 		return model.ErrNotAuthorized
 	}
-	log.Debug(ctx, "Zipping share", "name", s.ID, "format", s.Format, "bitrate", s.MaxBitRate, "numTracks", len(s.Tracks))
+	format, bitrate := stream.ApplyAudioOutput(s.Format, s.MaxBitRate)
+	log.Debug(ctx, "Zipping share", "name", s.ID, "format", format, "bitrate", bitrate, "numTracks", len(s.Tracks))
 	// The share is the authorization (as in the public image handler): an anonymous lookup would
 	// hide a private playlist. Only the cover read is elevated.
 	coverCtx := request.WithUser(ctx, model.User{IsAdmin: true})
-	return a.zipMediaFiles(ctx, s.ID, s.ID, s.Format, s.MaxBitRate, out, s.Tracks, coverCtx, s.CoverArtID(), false)
+	return a.zipMediaFiles(ctx, s.ID, s.ID, format, bitrate, out, s.Tracks, coverCtx, s.CoverArtID(), false)
 }
 
 func (a *archiver) ZipPlaylist(ctx context.Context, id string, format string, bitrate int, out io.Writer) error {
+	format, bitrate = stream.ApplyAudioOutput(format, bitrate)
 	pls, err := a.ds.Playlist().GetWithTracks(ctx, id, true, false)
 	if err != nil {
 		log.Error(ctx, "Error loading mediafiles from playlist", "id", id, err)

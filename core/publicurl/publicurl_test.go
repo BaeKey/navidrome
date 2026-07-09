@@ -182,6 +182,13 @@ var _ = Describe("Public URL Utilities", func() {
 			auth.PublicTokenAuth = jwtauth.New("HS256", []byte("test secret"), nil)
 		})
 
+		It("uses the configured artwork size instead of the requested size", func() {
+			conf.Update(func(c *conf.Options) { c.ArtworkSize = 1200 })
+			artID := model.NewArtworkID(model.KindAlbumArtwork, "album-1", nil)
+			result := publicurl.ImageURL(ctx, artID, 300)
+			Expect(result).To(ContainSubstring("size=1200"))
+			Expect(result).ToNot(ContainSubstring("size=300"))
+		})
 		It("omits size parameter when zero", func() {
 			artID := model.NewArtworkID(model.KindMediaFileArtwork, "track-1", nil)
 			result := publicurl.ImageURL(ctx, artID, 0)

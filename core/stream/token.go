@@ -137,5 +137,5 @@ func (s *deciderService) ResolveRequestFromToken(ctx context.Context, token stri
 		req.BitDepth = p.TargetBitDepth
 		req.Channels = p.TargetChannels
 	}
-	return req, nil
+	return ApplyAudioOutputToRequest(req), nil
 }

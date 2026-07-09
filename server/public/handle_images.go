@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/artwork"
 	"github.com/navidrome/navidrome/core/auth"
 	"github.com/navidrome/navidrome/log"
@@ -64,6 +65,9 @@ func (pub *Router) handleImages(w http.ResponseWriter, r *http.Request) {
 
 	defer img.Close()
 	if imghttp.WriteImageHeaders(w, r, img, artId.Hash) {
+		return
+	}
+	if imghttp.WriteAccelRedirect(w, img, conf.Server().CacheAccelRedirectPrefix) {
 		return
 	}
 	if err := imghttp.WriteImage(w, r, img); err != nil {

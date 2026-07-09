@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/go-chi/jwtauth/v5"
+	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/auth"
 	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/model"
@@ -104,6 +105,30 @@ var _ = Describe("Token", func() {
 			req, err := svc.ResolveRequestFromToken(ctx, token, mf, 30)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(req).To(Equal(Request{Format: "flac", BitRate: 256, SampleRate: 48000, BitDepth: 24, Channels: 2, Offset: 30}))
+		})
+
+		It("normalizes request to the global audio output policy when configured", func() {
+			conf.Update(func(c *conf.Options) {
+				c.AudioOutputFormat = "opus"
+				c.AudioMaxBitRate = 128
+			})
+			DeferCleanup(func() {
+				conf.Update(func(c *conf.Options) {
+					c.AudioOutputFormat = ""
+					c.AudioMaxBitRate = 0
+				})
+			})
+
+			mf := &model.MediaFile{ID: "song-1", UpdatedAt: sourceTime}
+			token, err := svc.CreateTranscodeParams(&TranscodeDecision{
+				MediaID: "song-1", CanTranscode: true, TargetFormat: "flac", TargetBitrate: 256,
+				TargetChannels: 1, TargetSampleRate: 48000, TargetBitDepth: 24, SourceUpdatedAt: sourceTime,
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			req, err := svc.ResolveRequestFromToken(ctx, token, mf, 45)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(req).To(Equal(Request{Format: "opus", BitRate: 128, Channels: 2, Offset: 0}))
 		})
 
 		It("returns ErrTokenInvalid for invalid token", func() {

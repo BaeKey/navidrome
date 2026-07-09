@@ -1,6 +1,7 @@
 package jellyfin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/stream"
 	"github.com/navidrome/navidrome/db"
 	"github.com/navidrome/navidrome/model"
@@ -18,6 +20,7 @@ import (
 	"github.com/navidrome/navidrome/persistence"
 	"github.com/navidrome/navidrome/persistence/persistencetest"
 	"github.com/navidrome/navidrome/server/jellyfin/dto"
+	"github.com/navidrome/navidrome/utils/cache"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -236,6 +239,37 @@ var _ = Describe("Stream", func() {
 			Expect(w.Body.String()).To(Equal("audio-bytes"))
 		})
 
+		It("returns X-Accel-Redirect for a completed cached stream when prefix is configured", func() {
+			conf.Update(func(c *conf.Options) { c.CacheAccelRedirectPrefix = "/_cache" })
+			DeferCleanup(func() {
+				conf.Update(func(c *conf.Options) { c.CacheAccelRedirectPrefix = "" })
+			})
+
+			persistencetest.PutMediaFiles(ctx, ds,
+				model.MediaFile{ID: testID("s1"), Title: "Song", Suffix: "flac", LibraryID: 1},
+			)
+			audioData := []byte("cached-mp3-bytes")
+			streamer.format = "mp3"
+			streamer.reader = &cache.CachedStream{
+				Reader:       bytes.NewReader(audioData),
+				Seeker:       bytes.NewReader(audioData),
+				Closer:       io.NopCloser(nil),
+				Cached:       true,
+				Complete:     true,
+				RelativePath: "transcoding/ab/cd/testhash",
+			}
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/Audio/"+dto.EncodeID(testID("s1"))+"/stream", nil).WithContext(ctxUser())
+			r = withChiURLParam(r, "itemId", dto.EncodeID(testID("s1")))
+			invoke(api.streamAudio, w, r)
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			Expect(w.Header().Get("X-Accel-Redirect")).To(Equal("/_cache/transcoding/ab/cd/testhash"))
+			Expect(w.Header().Get("Content-Type")).To(Equal("audio/mpeg"))
+			Expect(w.Body.Len()).To(Equal(0))
+		})
+
 		It("returns 404 for a track in a library the user can't access, without invoking the streamer or decider", func() {
 			persistencetest.PutMediaFiles(ctx, ds,
 				model.MediaFile{ID: testID("s1"), Title: "Song", Suffix: "mp3", LibraryID: 2},
@@ -446,6 +480,15 @@ var _ = Describe("Stream", func() {
 			Expect(w.Body.String()).To(ContainSubstring("\nstream.opus\n"))
 		})
 
+		It("prefers the global AudioOutputFormat over the requested codec", func() {
+			conf.Update(func(c *conf.Options) { c.AudioOutputFormat = "mp3" })
+			DeferCleanup(func() {
+				conf.Update(func(c *conf.Options) { c.AudioOutputFormat = "" })
+			})
+			w := hls("?audiocodec=aac", ctxUser())
+			Expect(w.Body.String()).To(ContainSubstring("\nstream.mp3\n"))
+		})
+
 		It("returns 404 for a track in a library the user can't access", func() {
 			persistencetest.PutMediaFiles(ctx, ds,
 				model.MediaFile{ID: testID("s1"), Title: "Song", Suffix: "dsf", LibraryID: 2},
@@ -544,6 +587,8 @@ func (f *fakeTranscodeDecider) ResolveClientRequest(_ context.Context, _ *model.
 type fakeMediaStreamer struct {
 	invoked bool
 	content string
+	format  string
+	reader  io.ReadCloser
 	err     error
 }
 
@@ -552,5 +597,13 @@ func (f *fakeMediaStreamer) NewStream(_ context.Context, mf *model.MediaFile, _ 
 	if f.err != nil {
 		return nil, f.err
 	}
-	return stream.NewStream(mf, mf.Suffix, 0, io.NopCloser(strings.NewReader(f.content))), nil
+	format := f.format
+	if format == "" {
+		format = mf.Suffix
+	}
+	rc := f.reader
+	if rc == nil {
+		rc = io.NopCloser(strings.NewReader(f.content))
+	}
+	return stream.NewStream(mf, format, 0, rc), nil
 }

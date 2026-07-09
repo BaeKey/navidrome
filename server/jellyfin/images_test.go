@@ -26,6 +26,7 @@ import (
 	"github.com/navidrome/navidrome/model/request"
 	"github.com/navidrome/navidrome/persistence"
 	"github.com/navidrome/navidrome/server/jellyfin/dto"
+	"github.com/navidrome/navidrome/utils/cache"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -36,6 +37,7 @@ type fakeArtwork struct {
 	recvSize int
 	recvCtx  context.Context
 	data     []byte
+	reader   io.ReadCloser
 	hash     string
 }
 
@@ -43,12 +45,16 @@ func (f *fakeArtwork) GetOrPlaceholder(ctx context.Context, id string, size int,
 	f.recvId = id
 	f.recvSize = size
 	f.recvCtx = ctx
-	data := f.data
-	if data == nil {
-		data = []byte("IMG")
+	rc := f.reader
+	if rc == nil {
+		data := f.data
+		if data == nil {
+			data = []byte("IMG")
+		}
+		rc = io.NopCloser(bytes.NewReader(data))
 	}
 	return &artwork.Image{
-		ReadCloser:  io.NopCloser(bytes.NewReader(data)),
+		ReadCloser:  rc,
 		Hash:        f.hash,
 		LastUpdated: time.Now(),
 	}, nil
@@ -114,6 +120,36 @@ var _ = Describe("Images", func() {
 		Expect(w.Code).To(Equal(http.StatusOK))
 		Expect(w.Body.String()).To(Equal("IMG"))
 		Expect(fa.recvId).To(ContainSubstring(testID("a1")))
+	})
+
+	It("returns X-Accel-Redirect for a completed cached image when prefix is configured", func() {
+		conf.Update(func(c *conf.Options) { c.CacheAccelRedirectPrefix = "/_cache" })
+		DeferCleanup(func() {
+			conf.Update(func(c *conf.Options) { c.CacheAccelRedirectPrefix = "" })
+		})
+
+		ds := persistence.New(db.Db())
+		persistencetest.PutAlbums(ctx, ds, model.Album{ID: testID("a1"), Name: "One"})
+		webpData := []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")
+		fa := &fakeArtwork{
+			reader: &cache.CachedStream{
+				Reader:       bytes.NewReader(webpData),
+				Seeker:       bytes.NewReader(webpData),
+				Closer:       io.NopCloser(nil),
+				Cached:       true,
+				Complete:     true,
+				RelativePath: "images/ab/cd/testhash",
+			},
+		}
+		api := &Router{ds: ds, artwork: fa}
+
+		w, r := newImageRequest(dto.EncodeID(testID("a1")))
+		api.getItemImage(w, r)
+
+		Expect(w.Code).To(Equal(http.StatusOK))
+		Expect(w.Header().Get("X-Accel-Redirect")).To(Equal("/_cache/images/ab/cd/testhash"))
+		Expect(w.Header().Get("Content-Type")).To(Equal("image/webp"))
+		Expect(w.Body.Len()).To(Equal(0))
 	})
 
 	// A malformed itemId now 404s via itemIDParam instead of falling through to a placeholder image.

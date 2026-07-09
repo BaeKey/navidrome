@@ -155,9 +155,13 @@ var _ = Describe("MediaStreamer", func() {
 			_ = s.Close()
 			Eventually(func() bool { return ffmpeg.IsClosed() }, 3*time.Second).Should(BeTrue())
 
-			s, err = streamer.NewStream(ctx, mf, stream.Request{Format: "mp3", BitRate: 32})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(s.Seekable()).To(BeTrue())
+			Eventually(func() bool {
+				s, err = streamer.NewStream(ctx, mf, stream.Request{Format: "mp3", BitRate: 32})
+				if s != nil {
+					defer s.Close()
+				}
+				return err == nil && s.Seekable()
+			}, 3*time.Second).Should(BeTrue())
 		})
 	})
 

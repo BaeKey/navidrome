@@ -290,3 +290,43 @@ var _ = Describe("WriteImage", func() {
 		}),
 	)
 })
+
+var _ = Describe("WriteAccelRedirect", func() {
+	It("writes X-Accel-Redirect, sniffed Content-Type, and CSP for a completed cached image", func() {
+		webpData := []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")
+		reader := bytes.NewReader(webpData)
+		img := &artwork.Image{
+			ReadCloser: &cache.CachedStream{
+				Reader:       reader,
+				Seeker:       reader,
+				Closer:       io.NopCloser(nil),
+				Cached:       true,
+				Complete:     true,
+				RelativePath: "images/ab/cd/testhash",
+			},
+		}
+
+		w := httptest.NewRecorder()
+		Expect(imghttp.WriteAccelRedirect(w, img, "/_cache")).To(BeTrue())
+		Expect(w.Header().Get("X-Accel-Redirect")).To(Equal("/_cache/images/ab/cd/testhash"))
+		Expect(w.Header().Get("Content-Type")).To(Equal("image/webp"))
+		Expect(w.Header().Get("Content-Security-Policy")).To(Equal("sandbox; default-src 'none'"))
+		Expect(w.Body.Len()).To(BeZero())
+	})
+
+	It("does not redirect when prefix is empty or cache entry is incomplete", func() {
+		webpData := []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")
+		incomplete := &artwork.Image{
+			ReadCloser: &cache.CachedStream{
+				Reader:       bytes.NewReader(webpData),
+				Cached:       true,
+				Complete:     false,
+				RelativePath: "images/ab/cd/testhash",
+			},
+		}
+
+		w := httptest.NewRecorder()
+		Expect(imghttp.WriteAccelRedirect(w, incomplete, "/_cache")).To(BeFalse())
+		Expect(w.Header().Get("X-Accel-Redirect")).To(BeEmpty())
+	})
+})

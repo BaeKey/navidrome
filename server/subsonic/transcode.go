@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/navidrome/navidrome/conf"
 	"github.com/navidrome/navidrome/core/ffmpeg"
 	"github.com/navidrome/navidrome/core/stream"
 	"github.com/navidrome/navidrome/log"
@@ -279,34 +280,37 @@ func (api *Router) GetTranscodeDecision(w http.ResponseWriter, r *http.Request) 
 		}
 		return stream.IsAACCodec(p.Container)
 	})
+	clientInfo = stream.ApplyAudioOutputToClientInfo(clientInfo)
 
-	player, hasPlayer := request.PlayerFrom(ctx)
+	if !stream.AudioOutputEnabled() {
+		player, hasPlayer := request.PlayerFrom(ctx)
 
-	// Honor the player's forced transcoding format, falling back to normal
-	// negotiation when the client can't play it (issue #5583).
-	maxBitRate := 0
-	if trc, ok := request.TranscodingFrom(ctx); ok && trc.TargetFormat != "" {
-		if clientInfo.ForceFormat(trc.TargetFormat) {
-			// DirectPlayProfile carries no bitrate, so this ceiling is the only
-			// thing keeping an over-bitrate source out of direct play.
-			maxBitRate = trc.DefaultBitRate
-		} else {
-			clientName := clientInfo.Name
-			if hasPlayer && player.Client != "" {
-				clientName = player.Client
+		// Honor the player's forced transcoding format, falling back to normal
+		// negotiation when the client can't play it (issue #5583).
+		maxBitRate := 0
+		if trc, ok := request.TranscodingFrom(ctx); ok && trc.TargetFormat != "" {
+			if clientInfo.ForceFormat(trc.TargetFormat) {
+				// DirectPlayProfile carries no bitrate, so this ceiling is the only
+				// thing keeping an over-bitrate source out of direct play.
+				maxBitRate = trc.DefaultBitRate
+			} else {
+				clientName := clientInfo.Name
+				if hasPlayer && player.Client != "" {
+					clientName = player.Client
+				}
+				log.Debug(ctx, "Player forced format not supported by client; falling back to negotiation",
+					"forcedFormat", trc.TargetFormat, "client", clientName)
 			}
-			log.Debug(ctx, "Player forced format not supported by client; falling back to negotiation",
-				"forcedFormat", trc.TargetFormat, "client", clientName)
 		}
-	}
 
-	// The player's own MaxBitRate outranks the forced-format default (issue #5583).
-	if hasPlayer && player.MaxBitRate > 0 {
-		maxBitRate = player.MaxBitRate
-	}
-	if clientInfo.CapBitrate(maxBitRate) {
-		log.Debug(ctx, "Applied bitrate ceiling to transcode decision",
-			"maxBitRate", maxBitRate, "client", clientInfo.Name)
+		// The player's own MaxBitRate outranks the forced-format default (issue #5583).
+		if hasPlayer && player.MaxBitRate > 0 {
+			maxBitRate = player.MaxBitRate
+		}
+		if clientInfo.CapBitrate(maxBitRate) {
+			log.Debug(ctx, "Applied bitrate ceiling to transcode decision",
+				"maxBitRate", maxBitRate, "client", clientInfo.Name)
+		}
 	}
 
 	// Get media file
@@ -440,6 +444,11 @@ func (api *Router) GetTranscodeStream(w http.ResponseWriter, r *http.Request) (*
 	}()
 
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if redirect, ok := stream.AccelRedirect(conf.Server().CacheAccelRedirectPrefix); ok {
+		w.Header().Set("Content-Type", stream.ContentType())
+		w.Header().Set("X-Accel-Redirect", redirect)
+		return nil, nil
+	}
 
 	n, err := stream.Serve(ctx, w, r)
 	if err != nil || n == 0 {

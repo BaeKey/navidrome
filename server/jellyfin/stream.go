@@ -197,6 +197,11 @@ func (api *Router) serveStream(w http.ResponseWriter, r *http.Request, mf *model
 		return
 	}
 	defer s.Close()
+	if redirect, ok := s.AccelRedirect(conf.Server().CacheAccelRedirectPrefix); ok {
+		w.Header().Set("Content-Type", s.ContentType())
+		w.Header().Set("X-Accel-Redirect", redirect)
+		return
+	}
 	if _, err := s.Serve(ctx, w, r); err != nil {
 		log.Error(ctx, "Jellyfin API: error streaming", "id", mf.ID, err)
 	}
@@ -218,7 +223,9 @@ func (api *Router) streamHls(w http.ResponseWriter, r *http.Request) {
 	if codec != "mp3" {
 		codec = "aac"
 	}
-	if trc, ok := request.TranscodingFrom(r.Context()); ok && trc.TargetFormat != "" {
+	if stream.AudioOutputEnabled() {
+		codec = stream.AudioOutputFormat()
+	} else if trc, ok := request.TranscodingFrom(r.Context()); ok && trc.TargetFormat != "" {
 		codec = strings.ToLower(trc.TargetFormat)
 	}
 

@@ -24,6 +24,10 @@ func ImageURL(ctx context.Context, artID model.ArtworkID, size int) string {
 	if id == "" {
 		return ""
 	}
+	if conf.Server().ArtworkSize > 0 {
+		size = conf.Server().ArtworkSize
+	}
+
 	token, _ := auth.CreatePublicToken(auth.Claims{ID: id})
 	uri := path.Join(consts.URLPathPublicImages, token)
 	params := url.Values{}

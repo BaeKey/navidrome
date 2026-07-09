@@ -59,6 +59,46 @@ func WriteImageHeaders(w http.ResponseWriter, r *http.Request, img *artwork.Imag
 	return false
 }
 
+// WriteAccelRedirect writes X-Accel-Redirect and Content-Type headers when img is backed by a
+// completed cache entry and prefix is configured. It reports whether the redirect was written.
+func WriteAccelRedirect(w http.ResponseWriter, img *artwork.Image, prefix string) bool {
+	ar, ok := img.ReadCloser.(interface {
+		AccelRedirect(prefix string) (string, bool)
+	})
+	if !ok {
+		return false
+	}
+	redirect, ok := ar.AccelRedirect(prefix)
+	if !ok {
+		return false
+	}
+	contentType := detectImageContentType(img.ReadCloser)
+	if contentType == "" {
+		return false
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	h.Set("X-Accel-Redirect", redirect)
+	return true
+}
+
+func detectImageContentType(r io.Reader) string {
+	var buf [sniffLen]byte
+	n, err := r.Read(buf[:])
+	if seeker, ok := r.(io.Seeker); ok {
+		_, _ = seeker.Seek(0, io.SeekStart)
+	}
+	if n == 0 || (err != nil && err != io.EOF) {
+		return ""
+	}
+	contentType := imageContentType(buf[:n])
+	if contentType == "application/octet-stream" && n >= 12 && string(buf[0:4]) == "RIFF" && string(buf[8:12]) == "WEBP" {
+		return "image/webp"
+	}
+	return contentType
+}
+
 // WriteImage writes the body after WriteImageHeaders, typed by its sniffed bytes, with a Content-Length when
 // the size is known or small enough to buffer. It errors only before any byte is sent, and aborts after that.
 func WriteImage(w http.ResponseWriter, r *http.Request, img *artwork.Image) error {

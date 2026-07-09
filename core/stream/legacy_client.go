@@ -63,10 +63,11 @@ func (s *deciderService) ResolveRequest(ctx context.Context, mf *model.MediaFile
 	var req Request
 	req.Offset = offset
 
-	if reqFormat == "raw" {
+	if reqFormat == "raw" && !AudioOutputEnabled() {
 		req.Format = "raw"
 		return req
 	}
+	reqFormat, reqBitRate = ApplyAudioOutput(reqFormat, reqBitRate)
 
 	playerMaxBitRate := 0
 	if player, ok := request.PlayerFrom(ctx); ok {
@@ -75,13 +76,13 @@ func (s *deciderService) ResolveRequest(ctx context.Context, mf *model.MediaFile
 
 	clientInfo := buildLegacyClientInfo(mf, reqFormat, reqBitRate, playerMaxBitRate)
 	if resolved, ok := s.resolve(ctx, mf, clientInfo, offset); ok {
-		return resolved
+		return ApplyAudioOutputToRequest(resolved)
 	}
 
 	// No compatible profile for the requested format — retry with DefaultDownsamplingFormat
 	// TODO: validate DefaultDownsamplingFormat at startup to warn about unsupported values
 	fallbackFormat := conf.Server().DefaultDownsamplingFormat
-	if reqFormat != "" && fallbackFormat != "" && !strings.EqualFold(reqFormat, fallbackFormat) {
+	if !AudioOutputEnabled() && reqFormat != "" && fallbackFormat != "" && !strings.EqualFold(reqFormat, fallbackFormat) {
 		log.Warn(ctx, "Requested format not available, falling back to default downsampling format",
 			"requestedFormat", reqFormat, "fallbackFormat", fallbackFormat, "id", mf.ID)
 		return s.ResolveRequest(ctx, mf, fallbackFormat, reqBitRate, offset)
@@ -95,23 +96,26 @@ func (s *deciderService) ResolveRequest(ctx context.Context, mf *model.MediaFile
 // ResolveClientRequest resolves a stream request for a client that declared its own direct play
 // and transcoding profiles, falling back to raw when none fits.
 func (s *deciderService) ResolveClientRequest(ctx context.Context, mf *model.MediaFile, clientInfo *ClientInfo, offset int) Request {
+	clientInfo = ApplyAudioOutputToClientInfo(clientInfo)
 	if req, ok := s.resolve(ctx, mf, clientInfo, offset); ok {
-		return req
+		return ApplyAudioOutputToRequest(req)
 	}
-	return Request{Format: "raw", Offset: offset}
+	return ApplyAudioOutputToRequest(Request{Format: "raw", Offset: offset})
 }
 
 // resolve applies the server-side player overrides to clientInfo and maps the decision to a
 // Request. ok is false when no profile fits.
 func (s *deciderService) resolve(ctx context.Context, mf *model.MediaFile, clientInfo *ClientInfo, offset int) (Request, bool) {
 	req := Request{Offset: offset}
-	if trc, ok := request.TranscodingFrom(ctx); ok && trc.TargetFormat != "" {
-		clientInfo = applyServerOverride(ctx, clientInfo, &trc)
-	} else if player, ok := request.PlayerFrom(ctx); ok {
-		modified := *clientInfo
-		if modified.CapBitrate(player.MaxBitRate) {
-			clientInfo = &modified
-			log.Debug(ctx, "Applied player MaxBitRate cap", "playerMaxBitRate", player.MaxBitRate, "client", clientInfo.Name)
+	if !AudioOutputEnabled() {
+		if trc, ok := request.TranscodingFrom(ctx); ok && trc.TargetFormat != "" {
+			clientInfo = applyServerOverride(ctx, clientInfo, &trc)
+		} else if player, ok := request.PlayerFrom(ctx); ok {
+			modified := *clientInfo
+			if modified.CapBitrate(player.MaxBitRate) {
+				clientInfo = &modified
+				log.Debug(ctx, "Applied player MaxBitRate cap", "playerMaxBitRate", player.MaxBitRate, "client", clientInfo.Name)
+			}
 		}
 	}
 
